@@ -1,0 +1,9 @@
+.env
+__pycache__/
+venv/
+.venv/
+tts-cache/
+bot-audio/
+samples/
+*.log
+*.muse-github-snapshot-sync.json

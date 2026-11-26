@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mimi — Nhân vật 3D (AI VTuber)</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; font-family: "Segoe UI", system-ui, sans-serif; }
+  body { background: radial-gradient(1200px 800px at 50% 30%, #ffe3f1 0%, #f3d9ff 45%, #cdb4f6 100%); }
+  #stage { position:fixed; inset:0; }
+  canvas { display:block; }
+  .badge { position:fixed; top:14px; left:14px; display:flex; gap:8px; align-items:center; z-index:5; }
+  .live { background:#ff2e63; color:#fff; font-weight:700; padding:4px 10px; border-radius:8px; letter-spacing:1px; font-size:14px; }
+  .name { background:rgba(255,255,255,.75); color:#7b2d8b; font-weight:700; padding:4px 12px; border-radius:8px; font-size:15px; }
+  #status { position:fixed; top:14px; right:14px; z-index:5; background:rgba(0,0,0,.45); color:#fff;
+            padding:5px 10px; border-radius:8px; font-size:12.5px; max-width:46vw; text-align:right; }
+  #subtitle { position:fixed; left:50%; bottom:86px; transform:translateX(-50%); z-index:5;
+              max-width:min(88vw, 900px); background:rgba(30,10,40,.72); color:#fff;
+              font-size:clamp(17px, 2.4vw, 25px); line-height:1.35; text-align:center;
+              padding:12px 20px; border-radius:14px; opacity:0; transition:opacity .18s; }
+  #subtitle.show { opacity:1; }
+  .panel { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:6; display:flex; gap:8px; }
+  .panel button { border:0; border-radius:10px; padding:9px 14px; font-size:14px; font-weight:600;
+                  background:#fff; color:#7b2d8b; box-shadow:0 2px 10px rgba(90,30,120,.25); cursor:pointer; }
+  .panel button:hover { background:#ffe9f6; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "./lib/three.module.js",
+    "three/addons/": "./lib/addons/",
+    "@pixiv/three-vrm": "./lib/three-vrm.module.js"
+} }
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div class="badge"><span class="live">LIVE</span><span class="name">Mimi</span></div>
+<div id="status">Đang tải nhân vật…</div>
+<div id="subtitle"></div>
+<div class="panel">
+  <button id="btnTalk">Nói thử</button>
+  <button id="btnWave">Vẫy tay</button>
+  <button id="btnSmile">Cười</button>
+  <button id="btnWow">Ngạc nhiên</button>
+  <button data-dress="../models/Mimi-vay-hong.vrm">Váy hồng</button>
+  <button data-dress="../models/Mimi-vay-tim.vrm">Váy tím</button>
+  <button data-dress="../models/Mimi.vrm">Váy xanh</button>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin } from '@pixiv/three-vrm';
+
+const statusEl = document.getElementById('status');
+const subtitleEl = document.getElementById('subtitle');
+const setStatus = (t) => { statusEl.textContent = t; };
+
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.getElementById('stage').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, innerWidth/innerHeight, 0.1, 100);
+camera.position.set(0, 1.24, 1.5);
+camera.lookAt(0, 1.12, 0);
+scene.add(new THREE.HemisphereLight(0xffffff, 0xcf9fd8, 1.15));
+const key = new THREE.DirectionalLight(0xffffff, 1.6);
+key.position.set(1.2, 2.2, 2.0); scene.add(key);
+const rim = new THREE.DirectionalLight(0xffc4e1, 0.9);
+rim.position.set(-1.5, 1.4, -1.2); scene.add(rim);
+
+let vrm = null, bones = {};
+const loader = new GLTFLoader();
+loader.register((parser) => new VRMLoaderPlugin(parser));
+
+async function loadModel(url) {
+  setStatus('Đang tải nhân vật…');
+  try {
+    const gltf = await loader.loadAsync(url);
+    if (vrm) { scene.remove(vrm.scene); vrm = null; }
+    vrm = gltf.userData.vrm;
+    vrm.scene.traverse((obj) => { obj.frustumCulled = false; });
+    scene.add(vrm.scene);
+    vrm.scene.rotation.y = Math.PI; // quay mặt về camera
+    bones = {};
+    for (const n of ['head','neck','chest','spine','hips','leftUpperArm','rightUpperArm','leftLowerArm','rightLowerArm'])
+      bones[n] = vrm.humanoid.getNormalizedBoneNode(n);
+    window.__bones = bones;
+    if (bones.hips) bones.hips.userData.baseY = bones.hips.position.y;
+    // Hạ tay từ T-pose xuống hai bên người cho tự nhiên
+    if (bones.leftUpperArm) bones.leftUpperArm.rotation.z = 1.12;
+    if (bones.rightUpperArm) bones.rightUpperArm.rotation.z = -1.12;
+    if (bones.leftLowerArm) bones.leftLowerArm.rotation.z = 0.18;
+    if (bones.rightLowerArm) bones.rightLowerArm.rotation.z = -0.18;
+    const bb = new THREE.Box3().setFromObject(vrm.scene);
+    window.__dbg = { center: bb.getCenter(new THREE.Vector3()).toArray(),
+                     size: bb.getSize(new THREE.Vector3()).toArray() };
+    setStatus('Đã tải xong Mimi.');
+  } catch (e) {
+    setStatus('LỖI tải model: ' + e.message);
+    console.error(e);
+  }
+}
+loadModel('../models/Mimi-vay-hong.vrm');
+
+// ---------- Biểu cảm & nhép miệng ----------
+const expr = (name, v) => { try { vrm?.expressionManager?.setValue(name, v); } catch(_){} };
+let speaking = false, flapTimer = null, emotionTimer = null;
+const EMOTIONS = { happy:'happy', smile:'relaxed', excited:'happy', wow:'surprised', sad:'sad' };
+
+function setEmotion(emotion, holdMs = 2600) {
+  for (const k of ['happy','relaxed','surprised','sad','angry']) expr(k, 0);
+  const preset = EMOTIONS[emotion] || 'happy';
+  expr(preset, preset === 'relaxed' ? 0.55 : 0.9);
+  if ((emotion === 'excited' || emotion === 'happy') && Math.random() < 0.45) startWave();
+  clearTimeout(emotionTimer);
+  emotionTimer = setTimeout(() => { for (const k of ['happy','relaxed','surprised','sad','angry']) expr(k, 0); }, holdMs);
+}
+// ---------- Vẫy tay chào ----------
+let waveStartT = -1;
+// Góc tay hiện tại — luôn tiến về góc đích qua hàm damp nên chuyển động mượt
+const armCur = { lUz: 1.12, lLz: 0.18, rUz: -1.12, rUx: 0, rLz: -0.18, rLx: 0 };
+let forcedWave = -1; // gỡ lỗi: ép tư thế vẫy để kiểm tra hình
+window.__setWave = (v) => { forcedWave = v; };
+function startWave() { waveStartT = clock.elapsedTime; }
+
+function startSpeaking(text, emotion) {
+  speaking = true;
+  subtitleEl.textContent = text; subtitleEl.classList.add('show');
+  setEmotion(emotion || 'smile');
+  clearInterval(flapTimer);
+  flapTimer = setInterval(() => {  // nhép miệng dự phòng khi không có tiếng
+    if (audioPlaying) return;
+    expr('aa', 0.25 + Math.random()*0.65);
+    if (Math.random() < 0.3) expr('oh', Math.random()*0.3);
+  }, 95);
+}
+function stopSpeaking() {
+  speaking = false;
+  clearInterval(flapTimer);
+  expr('aa', 0); expr('oh', 0);
+  setTimeout(() => subtitleEl.classList.remove('show'), 500);
+}
+
+// ---------- Âm thanh: phát giọng + nhép miệng theo âm lượng thật ----------
+let audioCtx = null, analyser = null, currentAudio = null, audioPlaying = false;
+const levelBuf = new Uint8Array(512);
+function ensureAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.connect(audioCtx.destination);
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+addEventListener('pointerdown', ensureAudio);
+function stopCurrentAudio() {
+  if (currentAudio) { try { currentAudio.pause(); } catch(_){} currentAudio = null; }
+  audioPlaying = false;
+}
+async function playUrl(url) {
+  ensureAudio();
+  stopCurrentAudio();
+  const audio = new Audio(url);
+  audio.crossOrigin = 'anonymous';
+  audioCtx.createMediaElementSource(audio).connect(analyser);
+  currentAudio = audio;
+  audio.onplaying = () => { audioPlaying = true; };
+  audio.onended = () => { audioPlaying = false; stopSpeaking(); };
+  await audio.play();
+}
+async function speakLine(text, emotion) {
+  startSpeaking(text, emotion);
+  try { await playUrl('/tts?text=' + encodeURIComponent(text)); }
+  catch (e) {
+    setTimeout(stopSpeaking, Math.max(2000, text.length * 95));
+    if (!botConnected) setStatus('Chưa bật được tiếng — anh bấm vào trang một lần rồi bấm Nói thử nha.');
+  }
+}
+
+// ---------- Kết nối bot (WebSocket) ----------
+let botConnected = false;
+function connectBot() {
+  const ws = new WebSocket('ws://127.0.0.1:8765');
+  ws.onopen = () => { botConnected = true; setStatus('Đã nối với bot — Mimi sẵn sàng live.'); };
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'speak_start') {
+        startSpeaking(msg.text || '', msg.emotion);
+        if (msg.audio_url) playUrl(msg.audio_url).catch(() => {});
+        else if (msg.text) playUrl('/tts?text=' + encodeURIComponent(msg.text)).catch(() => {});
+      }
+      if (msg.type === 'speak_end') { stopCurrentAudio(); stopSpeaking(); }
+    } catch(_) {}
+  };
+  ws.onclose = () => { botConnected = false; setStatus('Chưa có bot — đang ở chế độ xem thử.'); setTimeout(connectBot, 4000); };
+  ws.onerror = () => { try { ws.close(); } catch(_){} };
+}
+connectBot();
+
+// ---------- Chế độ xem thử (khi chưa có bot) ----------
+const DEMO_LINES = [
+  ['Chào cả nhà! Mimi lên live rồi nè, vào chơi với Mimi nha~', 'happy'],
+  ['Ai mới vào thì chào Mimi một tiếng đi, Mimi chào lại từng người luôn á!', 'smile'],
+  ['Cảm ơn bạn đã tặng hoa cho Mimi nha, yêu bạn nhất luôn á!', 'excited'],
+  ['Mọi người đoán xem hôm nay Mimi hát bài gì nè?', 'wow'],
+  ['Nhà mình có ai đang ăn cơm không? Vừa ăn vừa xem Mimi là hết sảy luôn á!', 'smile'],
+  ['Ai chưa follow thì follow Mimi đi, để hôm sau Mimi live còn gặp lại nhau nè!', 'happy'],
+  ['Mimi kể chuyện này nè, hôm qua Mimi mơ thấy mình được một ngàn người xem luôn á!', 'wow'],
+  ['Cả nhà muốn nghe Mimi hát hay chơi trò đoán số trước nè?', 'smile'],
+  ['Bạn nào học bài mệt thì nghỉ một chút, nghe Mimi nói chuyện cho vui nha!', 'smile'],
+  ['Trời ơi có bạn tặng quà kìa, Mimi cảm ơn bạn nhiều lắm luôn á!', 'excited'],
+  ['Mimi đố nè, một tuần có bao nhiêu ngày? Ai trả lời đúng Mimi thả tim cho!', 'happy'],
+  ['Ngồi xem live nhớ uống nước nha cả nhà, Mimi lo cho mọi người lắm á!', 'smile'],
+  ['Hôm nay trời chỗ mọi người có mưa không? Chỗ Mimi đang nắng đẹp nè!', 'smile'],
+  ['Ai buồn ngủ thì để Mimi hát ru cho nghe nha, ngủ ngon lắm luôn á!', 'smile'],
+];
+// Túi xáo trộn: nói hết lượt các câu mới lặp lại, tránh lặp hoài một câu
+let demoBag = [];
+function nextDemoLine() {
+  if (!demoBag.length) {
+    demoBag = DEMO_LINES.map((_, i) => i);
+    for (let i = demoBag.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [demoBag[i], demoBag[j]] = [demoBag[j], demoBag[i]];
+    }
+  }
+  return DEMO_LINES[demoBag.pop()];
+}
+setInterval(() => {
+  if (botConnected || speaking || !vrm) return;
+  const [text, emo] = nextDemoLine();
+  speakLine(text, emo);
+}, 11000);
+
+document.getElementById('btnTalk').onclick = () => {
+  const [text, emo] = nextDemoLine();
+  speakLine(text, emo);
+};
+document.getElementById('btnWave').onclick = () => startWave();
+document.querySelectorAll('[data-dress]').forEach(b => b.onclick = () => {
+  stopCurrentAudio(); stopSpeaking();
+  loadModel(b.dataset.dress);
+});
+document.getElementById('btnSmile').onclick = () => setEmotion('happy', 2000);
+document.getElementById('btnWow').onclick = () => setEmotion('wow', 2000);
+
+// ---------- Vòng lặp chuyển động ----------
+const clock = new THREE.Clock();
+let nextBlink = 1.6, blinkPhase = -1;
+function animate() {
+  requestAnimationFrame(animate);
+  const rawDt = Math.min(clock.getDelta(), 0.25);
+  const dt = Math.min(rawDt, 0.05), t = clock.elapsedTime;
+  if (vrm) {
+    // mức giơ tay vẫy (0..1) — tính trước để đầu né tay khi đang vẫy
+    const sway = Math.sin(t*1.6)*0.045;
+    let waveRaise = 0;
+    if (forcedWave >= 0) waveRaise = forcedWave;
+    else if (waveStartT >= 0) {
+      const ph = t - waveStartT, DUR = 2.6;
+      if (ph >= DUR) waveStartT = -1;
+      else {
+        const sstep = (x) => { x = Math.min(Math.max(x, 0), 1); return x*x*(3-2*x); };
+        waveRaise = sstep(ph/0.5) * (1 - sstep((ph-(DUR-0.6))/0.6));
+      }
+    }
+    // thở + lắc nhẹ (đầu lắc ít lại khi tay đang giơ, tránh va vào tay)
+    if (bones.chest) bones.chest.rotation.x = Math.sin(t*1.6)*0.018;
+    if (bones.spine) bones.spine.rotation.y = Math.sin(t*0.45)*0.03;
+    if (bones.head) {
+      const calm = 1 - 0.7*waveRaise;
+      bones.head.rotation.y = (Math.sin(t*0.6)*0.07 + Math.sin(t*0.23)*0.04) * calm;
+      bones.head.rotation.z = Math.sin(t*0.8)*0.02 * calm;
+      bones.head.rotation.x = Math.sin(t*1.6)*0.012 + (speaking ? Math.sin(t*7)*0.008 : 0);
+    }
+    if (bones.hips) bones.hips.position.y = (bones.hips.userData.baseY ?? 0) + Math.sin(t*1.6)*0.004;
+    // tay đung đưa nhẹ theo nhịp thở; mọi góc tay qua hàm damp cho mượt.
+    // Khi vẫy: tay giơ chếch ra ngoài + đưa ra trước để KHÔNG chạm vào đầu/tóc.
+    const D = (cur, target) => THREE.MathUtils.damp(cur, target, 9, rawDt);
+    armCur.lUz = D(armCur.lUz, 1.12 + sway);
+    armCur.lLz = D(armCur.lLz, 0.18 + Math.sin(t*1.6+0.6)*0.05);
+    armCur.rUz = D(armCur.rUz, (-1.12 - sway)*(1-waveRaise) + (1.45 + Math.sin(t*6)*0.04)*waveRaise);
+    armCur.rUx = D(armCur.rUx, -0.38*waveRaise);
+    armCur.rLz = D(armCur.rLz, -0.18*(1-waveRaise) + (0.16 + Math.sin(t*6)*0.10)*waveRaise);
+    armCur.rLx = D(armCur.rLx, -0.30*waveRaise);
+    if (bones.leftUpperArm) bones.leftUpperArm.rotation.z = armCur.lUz;
+    if (bones.leftLowerArm) bones.leftLowerArm.rotation.z = armCur.lLz;
+    if (bones.rightUpperArm) { bones.rightUpperArm.rotation.z = armCur.rUz; bones.rightUpperArm.rotation.x = armCur.rUx; }
+    if (bones.rightLowerArm) { bones.rightLowerArm.rotation.z = armCur.rLz; bones.rightLowerArm.rotation.x = armCur.rLx; }
+    // chớp mắt
+    nextBlink -= dt;
+    if (nextBlink <= 0 && blinkPhase < 0) { blinkPhase = 0; nextBlink = 1.8 + Math.random()*2.8; }
+    if (blinkPhase >= 0) {
+      blinkPhase += dt*9;
+      const v = blinkPhase < 1 ? Math.sin(Math.min(blinkPhase,1)*Math.PI) : 0;
+      expr('blink', v);
+      if (blinkPhase >= 1) { blinkPhase = -1; expr('blink', 0); }
+    }
+    // nhép miệng theo âm lượng giọng thật khi đang phát tiếng
+    if (analyser && audioPlaying) {
+      analyser.getByteTimeDomainData(levelBuf);
+      let sum = 0;
+      for (let i = 0; i < levelBuf.length; i += 4) { const v = (levelBuf[i]-128)/128; sum += v*v; }
+      expr('aa', Math.min(1, Math.sqrt(sum/(levelBuf.length/4)) * 3.4));
+    }
+    vrm.update(dt);
+  }
+  renderer.render(scene, camera);
+}
+animate();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
